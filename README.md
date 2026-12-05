@@ -128,3 +128,5 @@ A standing ladder proves the checks in the config ran and passed;
 it does not prove the config's checks were the right ones. A model's
 consultation proves a model said it; it does not prove the model
 was right.
+
+First public run: this branch exists to earn the ladder's first verdict card on a real pull request.
