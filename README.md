@@ -1,0 +1,130 @@
+# The 3.6.9 Task Ladder
+
+A verification ladder for one task or one pull request. The work
+carries a rung — a stamp that says how far its checking has actually
+gone — and the rung is earned, act by act:
+
+1. Read 1 file
+2. Diff the 2 files
+3. Triple check the work at hand
+4. Ask a model for help with 1–3
+5. Retry
+6. Redo steps 1–4
+7. Pass
+8. Fail, due to error or syntax
+9. Task complete
+
+The gates are **3 · 6 · 9**: the triple check, the completed redo,
+the completed task.
+
+## Every run begins with a self-test
+
+Before the ladder stamps real work, it creates tempfiles and runs
+the whole process on them — the four quadrants: pass and fail, with
+a model and without. The verdict must follow the evidence in the
+temp world before it may speak about the real one. If the self-test
+fails, the ladder refuses to stamp anything. The card carries the
+self-test's line; `--no-selftest` skips it, and the card says that
+instead.
+
+`ladder-circuit.py` runs the full external circuit — twenty-three
+steps through the real runner, the four quadrants plus the guards
+(name refusal, the version cap, the missing file, git and GitHub
+versions, the self-test itself, and the consultation road) — **and
+model runs**: the behavior harness is exercised inside the circuit,
+first with stand-in responders (exact, doorway-framed, and chatty —
+the chatty one must be caught at rung 8), then, where models live,
+with the three smallest real models in `ollama list`, both rounds,
+stamped blind. The real-model step skips cleanly, with its reason
+printed, on a machine with no models. The circuit closes only when
+every step behaves.
+
+## How a run flows
+
+The ladder stamps **one task** carrying **one file** — one is the
+default — and every rung is an act inside it.
+
+- **Pass path:** read (1) → triple check (3) → pass (7) → complete
+  (9, when the completion marker is present).
+- **Fail path:** read (1) → the triple check is attempted and a layer
+  falls → **the Diff Analyzer (2)** → fail (8), with the diffs on the
+  card.
+
+## The Diff Analyzer
+
+The diff is failure's instrument: nothing failed, no diff is made.
+When it runs, it compares **versions of the same file** — the same
+name only; any other name is refused, because a diff across different
+names is not a diff. **Three files at most**, each named by the file's
+name plus a version: **v1, v2, v3**. Each version names one source,
+and sources may mix freely:
+
+- **local** — a version-named copy on disk (`claim-v1.txt`)
+- **git** — a ref in the local repository (`HEAD~1`, a branch, a tag)
+- **github** — `owner/repo@ref` on GitHub
+
+A local file can be diffed against the same file in GitHub. The
+working copy joins the chain as the newest version, and the card
+shows the change step by step: v1 → v2, v2 → the working copy.
+
+## Consultation — rung 4, made live (v5)
+
+On a failure, the ladder may consult models — **up to 3 different
+models**, named under `models:` in the config. One by one is the
+base pattern: the failure is analyzed once per model, and the round
+may repeat. Two at the same time are allowed; three at the same
+time only if the hardware carries it — **the tool sets no rule for
+that; the system decides.** Set `models_together: true` to ask in
+parallel. Models are called through `ollama run` (the `MODEL_RUNNER`
+environment variable overrides the command template), with a
+300-second ceiling per model.
+
+Consultation is **advice only**. Each answer is printed on the card
+under its model's name, and the card states plainly that the stamp
+is unchanged by it: a model can explain a failure, but only the
+layers can lift it. `--no-models` skips consultation, and the card
+declares the skip.
+
+## The triple check
+
+Rung 3 is a triple check in three layers that differ in kind:
+**authoritative evidence** (the claims against the source of record),
+**independent corroboration** (the same claims by a separate method),
+and a **final consistency check** (the parts read against each other).
+Rungs 4–6 are acts a worker performs — asking a model, retrying,
+redoing. The runner cannot witness them; the config's history records
+them and the card carries them, labelled as recorded.
+
+## The pieces
+
+- `369-ladder.yml` — the config: the task, the one file, its
+  versions, the models to consult on failure, and the commands that
+  make each layer stand or fall. `python3 ladder.py --init` writes a
+  starter config and never overwrites an existing one.
+- `ladder.py` — the runner. Python 3, standard library only. It
+  reads, runs the three layers, runs the Diff Analyzer on failure,
+  consults the configured models, writes the verdict card, and exits
+  0 only when all three layers stand.
+- `ladder-model-test.py` — the behavior harness: the same work order
+  past three models, stamped blind by the ladder. Trailing blank
+  lines from the runner's doorway are trimmed and the trim is
+  declared; the model's own content is judged strictly.
+- `.github/workflows/369-ladder.yml` — the GitHub Actions workflow:
+  runs the ladder on every pull request, with the full history
+  checked out so git versions can be reached, and keeps one verdict
+  card per PR, updated in place.
+
+## The family
+
+The ladder goes in hand with a **file viewer** — the files the stamp
+was earned on, side by side, read-only — and the **369 Task Post**, a
+dashboard where every task stands with its rung. The ladder is the
+first piece; the viewer and the post are its companions.
+
+## What a verdict does not claim
+
+Each layer's limit is printed on the card beside what it proves.
+A standing ladder proves the checks in the config ran and passed;
+it does not prove the config's checks were the right ones. A model's
+consultation proves a model said it; it does not prove the model
+was right.

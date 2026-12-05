@@ -1,0 +1,48 @@
+# The 3.6.9 Task Ladder - GitHub Actions workflow (v3, 2026-12-04)
+# Place at .github/workflows/369-ladder.yml in your repo, with ladder.py
+# and 369-ladder.yml at the repo root. On every pull request it runs the
+# ladder and keeps ONE verdict card per PR, updated in place: the newest
+# rung replaces the old card instead of piling up comments. The check
+# fails unless all three layers stand. Checkout takes the full history
+# (fetch-depth: 0) so the Diff Analyzer can reach the file's earlier
+# versions in git.
+
+name: 3.6.9 Task Ladder
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+jobs:
+  ladder:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run the ladder
+        id: ladder
+        run: python3 ladder.py --config 369-ladder.yml --card ladder-verdict.md
+
+      - name: Post or update the verdict card
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ ! -f ladder-verdict.md ]; then exit 0; fi
+          PR="${{ github.event.pull_request.number }}"
+          CID="$(gh api "repos/${{ github.repository }}/issues/$PR/comments" \
+            --paginate \
+            --jq '[.[] | select(.body | contains("<!-- 369-ladder -->"))][0].id // empty')"
+          if [ -n "$CID" ]; then
+            gh api -X PATCH \
+              "repos/${{ github.repository }}/issues/comments/$CID" \
+              -F body=@ladder-verdict.md
+          else
+            gh pr comment "$PR" --body-file ladder-verdict.md
+          fi
