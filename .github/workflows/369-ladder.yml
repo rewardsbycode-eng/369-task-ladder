@@ -1,11 +1,23 @@
-# The 3.6.9 Task Ladder - GitHub Actions workflow (v3, 2026-12-04)
+# The 3.6.9 Task Ladder - GitHub Actions workflow (v4, 2026-12-06)
 # Place at .github/workflows/369-ladder.yml in your repo, with ladder.py
-# and 369-ladder.yml at the repo root. On every pull request it runs the
-# ladder and keeps ONE verdict card per PR, updated in place: the newest
-# rung replaces the old card instead of piling up comments. The check
-# fails unless all three layers stand. Checkout takes the full history
-# (fetch-depth: 0) so the Diff Analyzer can reach the file's earlier
-# versions in git.
+# and 369-ladder.yml at the repo root (ladder-post.py too, for the
+# dashboard). On every pull request it runs the ladder and keeps ONE
+# verdict card per PR, updated in place: the newest rung replaces the
+# old card instead of piling up comments. The check fails unless all
+# three layers stand. Checkout takes the full history (fetch-depth: 0)
+# so the Diff Analyzer can reach the file's earlier versions in git.
+#
+# v4: the card is also written to the run's job summary (it shows even
+# where the PR comment cannot be posted), the JSON result and the 369
+# Task Post page are uploaded as a run artifact, the comment lookup
+# takes exactly one id even across pages, and fork PRs - whose token
+# GitHub makes read-only - skip the comment instead of failing a
+# ladder that stood.
+#
+# Security note: the ladder runs the shell commands in 369-ladder.yml
+# from the PR's own branch. That is the point of it, and why this uses
+# `pull_request` (never `pull_request_target`): a fork's PR runs with a
+# read-only token and no secrets.
 
 name: 3.6.9 Task Ladder
 
@@ -27,22 +39,52 @@ jobs:
 
       - name: Run the ladder
         id: ladder
-        run: python3 ladder.py --config 369-ladder.yml --card ladder-verdict.md
+        run: >
+          python3 ladder.py --config 369-ladder.yml
+          --card ladder-verdict.md --json ladder-result.json
+
+      - name: Card to the job summary
+        if: always()
+        run: |
+          if [ -f ladder-verdict.md ]; then
+            cat ladder-verdict.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No verdict card was written - the ladder refused before stamping (see the Run the ladder step)." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Build the 369 Task Post
+        if: always()
+        run: |
+          if [ -f ladder-result.json ] && [ -f ladder-post.py ]; then
+            python3 ladder-post.py ladder-result.json -o ladder-post.html
+          fi
+
+      - name: Keep the result and the Post
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ladder-result
+          path: |
+            ladder-verdict.md
+            ladder-result.json
+            ladder-post.html
+          if-no-files-found: warn
 
       - name: Post or update the verdict card
-        if: always()
+        if: always() && github.event.pull_request.head.repo.full_name == github.repository
         env:
           GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
         run: |
           if [ ! -f ladder-verdict.md ]; then exit 0; fi
-          PR="${{ github.event.pull_request.number }}"
-          CID="$(gh api "repos/${{ github.repository }}/issues/$PR/comments" \
+          CID="$(gh api "repos/$REPO/issues/$PR/comments?per_page=100" \
             --paginate \
-            --jq '[.[] | select(.body | contains("<!-- 369-ladder -->"))][0].id // empty')"
+            --jq '.[] | select(.body | contains("<!-- 369-ladder -->")) | .id' \
+            | head -n 1)"
           if [ -n "$CID" ]; then
-            gh api -X PATCH \
-              "repos/${{ github.repository }}/issues/comments/$CID" \
+            gh api -X PATCH "repos/$REPO/issues/comments/$CID" \
               -F body=@ladder-verdict.md
           else
-            gh pr comment "$PR" --body-file ladder-verdict.md
+            gh pr comment "$PR" --repo "$REPO" --body-file ladder-verdict.md
           fi

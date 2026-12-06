@@ -1,45 +1,18 @@
-# The 3.6.9 Task Ladder - example config (v7, 2026-12-05)
-# Copy this file into your repo root and make it yours.
-# The ladder stamps ONE task carrying ONE file - one is the default.
-# Each layer is a list of shell commands; a layer stands when every
-# one of its commands exits 0. The three layers must differ in kind -
-# three repetitions of one check do not count.
+# The 3.6.9 Task Ladder - this repo's OWN config (v8, 2026-12-06).
+# The ladder judges its own house: every pull request here is stamped
+# by these three layers. This is NOT the example - the example for
+# other repos lives at examples/369-ladder.example.yml. Never copy the
+# example over this file: in v7 that happened, the file pointed at
+# docs/claim.txt (which does not exist here), and every PR would have
+# stamped rung 0.
 
-task: "Example task - replace with the name of yours"
-
-# The one file - its working copy, read at rung 1.
-file: docs/claim.txt
-
-# The Diff Analyzer's material: versions of the SAME file - same name
-# only, any other name is refused. Three files at most, one source
-# each. The naming law is the standard: the NUMBER is the version,
-# the WORDS are the name - claim-v1, claim_v2, claim2,
-# claim-2026-12-04, 1-claim and claim.txt.bak are all versions of
-# claim; a word is never a version (claim-final is another file).
-#   local:  a version-named copy on disk     (claim-v1.txt)
-#   git:    a ref in the local git repo      (HEAD~1, a branch, a tag)
-#   github: owner/repo@ref on GitHub         (you/somerepo@main)
-# Sources may mix - a local file can face the same file in GitHub.
-# The Analyzer runs only when a check has failed; the working copy
-# joins the chain as the newest version.
-versions:
-  - label: v1
-    local: docs/claim-v1.txt
-  - label: v2
-    git: HEAD~1
-
-# Optional: a file whose presence, after a pass, earns rung 9.
-complete_marker: COMPLETE
-
-# Optional history - acts the runner cannot witness, recorded by hand.
-# Allowed entries: model_consulted (rung 4), retry (rung 5), redo (rung 6).
-history:
-  - model_consulted
+task: "The ladder judges its own house"
+file: ladder.py
 
 layers:
   evidence:
-    - "grep -q 'shipped' docs/claim.txt"
+    - "python3 -m py_compile ladder.py ladder-circuit.py ladder-model-test.py ladder-post.py"
   corroboration:
-    - "python3 -m py_compile src/tool.py"
+    - "python3 -m unittest discover -s tests"
   consistency:
-    - "grep -q 'shipped' docs/claim.txt"
+    - "python3 ladder-circuit.py"
