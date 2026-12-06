@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The 3.6.9 Task Ladder — full circuit (v3, 2026-12-04).
+"""The 3.6.9 Task Ladder — full circuit (v4, 2026-12-05).
 
 Runs the real runner (ladder.py) end to end against throwaway
 fixtures and checks every verdict against its expectation. The heart
@@ -502,6 +502,76 @@ layers:
             except subprocess.TimeoutExpired:
                 report("23 model runs, real models", "FAIL",
                        "the harness did not finish inside 1500 s")
+
+    # 24 — the naming law, trailing costumes: _v1, -2 and a bare 3
+    # are all versions of claim (AVS, 2026-12-05: count the numbers,
+    # not the words — the documented standard)
+    d = os.path.join(tmp, "s24")
+    make_fixture(d, working="status: broken\n",
+                 versions=(("v1", "local", "docs/claim_v1.txt"),
+                           ("v2", "local", "docs/claim-2.txt"),
+                           ("v3", "local", "docs/claim3.txt")),
+                 consistency="grep -q 'approved' docs/claim.txt")
+    write(os.path.join(d, "docs/claim_v1.txt"), "status: draft\n")
+    write(os.path.join(d, "docs/claim-2.txt"), "status: reviewed\n")
+    write(os.path.join(d, "docs/claim3.txt"), "status: almost\n")
+    expect("24 naming law - trailing costumes (_v1, -2, bare 3)", d, 1, 8,
+           must=("Rungs visited: 1, 2",),
+           must_not=("not the same file name",))
+
+    # 25 — the naming law, front numbers and dates: 1-claim, a
+    # YYYY-MM-DD name and a YYYYMMDD name are versions of claim
+    d = os.path.join(tmp, "s25")
+    make_fixture(d, working="status: broken\n",
+                 versions=(("v1", "local", "docs/1-claim.txt"),
+                           ("v2", "local", "docs/claim-2026-12-04.txt"),
+                           ("v3", "local", "docs/claim_20261205.txt")),
+                 consistency="grep -q 'approved' docs/claim.txt")
+    write(os.path.join(d, "docs/1-claim.txt"), "status: draft\n")
+    write(os.path.join(d, "docs/claim-2026-12-04.txt"), "status: reviewed\n")
+    write(os.path.join(d, "docs/claim_20261205.txt"), "status: almost\n")
+    expect("25 naming law - front number and ISO dates", d, 1, 8,
+           must=("Rungs visited: 1, 2",),
+           must_not=("not the same file name",))
+
+    # 26 — the naming law, tool-made copies: .bak, .~1~ and .orig
+    # are earlier copies of claim
+    d = os.path.join(tmp, "s26")
+    make_fixture(d, working="status: broken\n",
+                 versions=(("v1", "local", "docs/claim.txt.bak"),
+                           ("v2", "local", "docs/claim.txt.~1~"),
+                           ("v3", "local", "docs/claim.txt.orig")),
+                 consistency="grep -q 'approved' docs/claim.txt")
+    write(os.path.join(d, "docs/claim.txt.bak"), "status: draft\n")
+    write(os.path.join(d, "docs/claim.txt.~1~"), "status: reviewed\n")
+    write(os.path.join(d, "docs/claim.txt.orig"), "status: almost\n")
+    expect("26 naming law - tool-made copies (.bak, .~1~, .orig)", d, 1, 8,
+           must=("Rungs visited: 1, 2",),
+           must_not=("not the same file name",))
+
+    # 27 — the naming law, a word is not a version: claim-final is a
+    # different file and is refused by name (negative test)
+    d = os.path.join(tmp, "s27")
+    make_fixture(d, working="status: broken\n",
+                 versions=(("v1", "local", "docs/claim-final.txt"),),
+                 consistency="grep -q 'approved' docs/claim.txt")
+    write(os.path.join(d, "docs/claim-final.txt"), "status: draft\n")
+    expect("27 naming law - a word is not a version (claim-final refused)",
+           d, 1, 8, must=("not the same file name",),
+           must_not=("Rungs visited: 1, 2",))
+
+    # 28 — the naming law, zero-padded and capital V: V01 and v02
+    # are versions of claim
+    d = os.path.join(tmp, "s28")
+    make_fixture(d, working="status: broken\n",
+                 versions=(("v1", "local", "docs/claim-V01.txt"),
+                           ("v2", "local", "docs/claim_v02.txt")),
+                 consistency="grep -q 'approved' docs/claim.txt")
+    write(os.path.join(d, "docs/claim-V01.txt"), "status: draft\n")
+    write(os.path.join(d, "docs/claim_v02.txt"), "status: reviewed\n")
+    expect("28 naming law - zero-padded, capital V (V01, v02)", d, 1, 8,
+           must=("Rungs visited: 1, 2",),
+           must_not=("not the same file name",))
 
     passed = sum(1 for _, s, _ in RESULTS if s == "PASS")
     skipped = sum(1 for _, s, _ in RESULTS if s == "SKIP")

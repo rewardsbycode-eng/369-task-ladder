@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The 3.6.9 Task Ladder — runner (v5, 2026-12-04).
+"""The 3.6.9 Task Ladder — runner (v7, 2026-12-05).
 
 Stamps one task with the rung its evidence earns. The rungs (AVS's
 Novenioux Scale, text of record):
@@ -17,11 +17,18 @@ a check has failed.
   Fail path:  1 read -> 3 attempted, a layer falls -> 2 the Diff
               Analyzer -> 8 fail
 
-The Diff Analyzer (AVS's ruled shape, 2026-12-04): it compares
+The Diff Analyzer (AVS's ruled shape, 2026-12-04; the naming law
+widened to the documented standard, 2026-12-05): it compares
 VERSIONS OF THE SAME FILE — same name only, any other name refused.
-Three files at most. Each version is named by the file's name plus a
-version per file (v1, v2, v3), and each version may come from a
-different source — local copies, a git repository, or GitHub —
+Three files at most. What makes two names versions of one file is
+the standard (AVS: "count the numbers, not the words"): the NUMBER
+is the version, the WORDS are the name. A version key is a number —
+or an ISO date — worn at either end of the name: claim-v1,
+claim_v2, claim2, claim-2026-12-04 and 1-claim are all versions of
+claim; tool-made earlier copies count too (claim.txt.bak,
+claim.txt.~1~). A word is never a version: claim-final is a
+different file, not a version of claim. Each version may come from
+a different source — local copies, a git repository, or GitHub —
 separately or mixed: a local file can be diffed against the same
 file in GitHub.
 
@@ -248,17 +255,48 @@ def parse_config(text):
     return cfg
 
 
-def stem_of(path, label=None):
-    """The file's name with any version suffix stripped.
+def _strip_key(pattern, stem):
+    """Remove one version key, never the whole name: a name that is
+    only a number has no words to match, so it keeps its stem."""
+    new = re.sub(pattern, "", stem, count=1)
+    return new if new else stem
 
-    claim.txt -> claim · claim-v1.txt -> claim · claim_v2.txt -> claim
-    The Diff Analyzer's same-name rule is judged on this stem.
+
+def stem_of(path, label=None):
+    """The file's name with its version key stripped.
+
+    The same-name rule (AVS, 2026-12-05, on the documented
+    standard): the NUMBER is the version, the WORDS are the name.
+    A version key is a number — or an ISO date — worn at either end
+    of the name, and tool-made earlier copies carry their marker
+    after the extension:
+
+      claim.txt -> claim      claim-v1.txt -> claim
+      claim_v2.txt -> claim   claim2.txt -> claim
+      claim-2026-12-04.txt -> claim   1-claim.txt -> claim
+      claim.txt.bak -> claim  claim.txt.~1~ -> claim
+
+    A word is never a version: claim-final.txt keeps its whole stem
+    and is refused as a different file. The Diff Analyzer's
+    same-name rule is judged on this stem.
     """
     base = os.path.basename(path)
+    # Tool-made earlier copies: the marker rides after the extension
+    # (name.~1~, name.bak, name.old, name.orig, name~).
+    base = re.sub(r"(\.~\d+~|\.bak|\.old|\.orig|~)$", "", base)
     stem, dot, ext = base.partition(".")
     if label:
-        stem = re.sub(r"[-_]" + re.escape(label) + r"$", "", stem)
-    stem = re.sub(r"[-_]v\d+$", "", stem)
+        stem = _strip_key(r"[-_ ]" + re.escape(label) + r"$", stem)
+    # The standard's second key first: an ISO date at the end
+    # (2026-12-04 or 20261204, an HHMM may follow it) — before the
+    # bare-number rule can bite off only the date's last piece.
+    stem = _strip_key(
+        r"[-_ ](?:\d{4}-\d{2}-\d{2}|\d{8})(?:[-_ ]\d{4})?$", stem)
+    # A number at the end: -v1, _v2, v3, or a bare 2. Zero-padded
+    # counts the same number (01 is 1).
+    stem = _strip_key(r"[-_ .]?[vV]?\d+$", stem)
+    # A number at the front (AVS's form): 1-name, 01_name, v1 name.
+    stem = _strip_key(r"^[vV]?\d+[-_ .]", stem)
     return stem, (dot + ext if dot else "")
 
 

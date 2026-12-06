@@ -1,9 +1,45 @@
-task: "The ladder judges its own house"
-file: ladder.py
+# The 3.6.9 Task Ladder - example config (v7, 2026-12-05)
+# Copy this file into your repo root and make it yours.
+# The ladder stamps ONE task carrying ONE file - one is the default.
+# Each layer is a list of shell commands; a layer stands when every
+# one of its commands exits 0. The three layers must differ in kind -
+# three repetitions of one check do not count.
+
+task: "Example task - replace with the name of yours"
+
+# The one file - its working copy, read at rung 1.
+file: docs/claim.txt
+
+# The Diff Analyzer's material: versions of the SAME file - same name
+# only, any other name is refused. Three files at most, one source
+# each. The naming law is the standard: the NUMBER is the version,
+# the WORDS are the name - claim-v1, claim_v2, claim2,
+# claim-2026-12-04, 1-claim and claim.txt.bak are all versions of
+# claim; a word is never a version (claim-final is another file).
+#   local:  a version-named copy on disk     (claim-v1.txt)
+#   git:    a ref in the local git repo      (HEAD~1, a branch, a tag)
+#   github: owner/repo@ref on GitHub         (you/somerepo@main)
+# Sources may mix - a local file can face the same file in GitHub.
+# The Analyzer runs only when a check has failed; the working copy
+# joins the chain as the newest version.
+versions:
+  - label: v1
+    local: docs/claim-v1.txt
+  - label: v2
+    git: HEAD~1
+
+# Optional: a file whose presence, after a pass, earns rung 9.
+complete_marker: COMPLETE
+
+# Optional history - acts the runner cannot witness, recorded by hand.
+# Allowed entries: model_consulted (rung 4), retry (rung 5), redo (rung 6).
+history:
+  - model_consulted
+
 layers:
   evidence:
-    - "python3 -m py_compile ladder.py"
+    - "grep -q 'shipped' docs/claim.txt"
   corroboration:
-    - "python3 -m py_compile ladder-circuit.py ladder-model-test.py"
+    - "python3 -m py_compile src/tool.py"
   consistency:
-    - "python3 ladder-circuit.py"
+    - "grep -q 'shipped' docs/claim.txt"

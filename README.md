@@ -27,10 +27,12 @@ fails, the ladder refuses to stamp anything. The card carries the
 self-test's line; `--no-selftest` skips it, and the card says that
 instead.
 
-`ladder-circuit.py` runs the full external circuit — twenty-three
+`ladder-circuit.py` runs the full external circuit — twenty-eight
 steps through the real runner, the four quadrants plus the guards
 (name refusal, the version cap, the missing file, git and GitHub
-versions, the self-test itself, and the consultation road) — **and
+versions, the self-test itself, and the consultation road), the
+naming law's costumes (trailing, front, dated, and tool-made
+copies, with a word-label refused) — **and
 model runs**: the behavior harness is exercised inside the circuit,
 first with stand-in responders (exact, doorway-framed, and chatty —
 the chatty one must be caught at rung 8), then, where models live,
@@ -55,9 +57,16 @@ default — and every rung is an act inside it.
 The diff is failure's instrument: nothing failed, no diff is made.
 When it runs, it compares **versions of the same file** — the same
 name only; any other name is refused, because a diff across different
-names is not a diff. **Three files at most**, each named by the file's
-name plus a version: **v1, v2, v3**. Each version names one source,
-and sources may mix freely:
+names is not a diff. **Three files at most.** What makes two names
+versions of one file is the documented standard: **the number is the
+version, the words are the name.** A version key is a number — or an
+ISO date — worn at either end of the name: `claim-v1.txt`,
+`claim_v2.txt`, `claim2.txt`, `claim-2026-12-04.txt` and
+`1-claim.txt` are all versions of `claim.txt`, and tool-made earlier
+copies count too (`claim.txt.bak`, `claim.txt.~1~`). A word is never
+a version: `claim-final.txt` is a different file, not a version of
+`claim.txt`. Each version names one source, and sources may mix
+freely:
 
 - **local** — a version-named copy on disk (`claim-v1.txt`)
 - **git** — a ref in the local repository (`HEAD~1`, a branch, a tag)
@@ -128,5 +137,3 @@ A standing ladder proves the checks in the config ran and passed;
 it does not prove the config's checks were the right ones. A model's
 consultation proves a model said it; it does not prove the model
 was right.
-
-First public run: this branch exists to earn the ladder's first verdict card on a real pull request.
