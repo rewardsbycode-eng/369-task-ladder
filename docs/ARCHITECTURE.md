@@ -130,3 +130,19 @@ read-only). The check's pass/fail is the ladder's exit code.
   of the naming law. It does not exist in this repo.
 - The Post renders the results it is given; it does not yet collect
   results across PRs or runs by itself (CI uploads one per run).
+
+## Planned direction (recorded by the owner 2026-12-05, not authorized to build)
+
+A **no-model deterministic mode**: the user brings a file, no model
+produces anything, the layers judge it, with built-in presets for a
+Python syntax check and a Python file diff beside the task's own
+commands. Consultation stays optional, on failure, advice only. It is
+sequenced after the runner v1.1 verdict run; do not build it until
+the owner says so. What already supports it in v8: the Diff Analyzer
+is `difflib`, layers can be `python3 -m py_compile ...`, the pass path
+needs no model, and `--no-models` declares a model-free run. Keep
+those intact.
+
+Open beside it: whether 3690 becomes the dashboard server's default
+port. There is no server in this repo (the "runner workspace" lives
+elsewhere); `ladder-post.py` writes a static file and binds no port.
