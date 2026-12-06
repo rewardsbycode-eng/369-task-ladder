@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The 3.6.9 Task Ladder — full circuit (v4, 2026-12-05).
+"""The 3.6.9 Task Ladder — full circuit (v5, 2026-12-06).
 
 Runs the real runner (ladder.py) end to end against throwaway
 fixtures and checks every verdict against its expectation. The heart
@@ -151,7 +151,11 @@ def expect(step, root, want_exit, want_stamp, must=(), must_not=()):
 def main(argv):
     global LADDER
     if "--ladder" in argv:
-        LADDER = argv[argv.index("--ladder") + 1]
+        i = argv.index("--ladder")
+        if i + 1 >= len(argv):
+            print("CIRCUIT OPEN — --ladder needs a path")
+            return 1
+        LADDER = os.path.abspath(argv[i + 1])
     if not os.path.exists(LADDER):
         print(f"CIRCUIT OPEN — no ladder at {LADDER}")
         return 1
@@ -463,17 +467,20 @@ layers:
             listing = subprocess.run(
                 [ollama, "list"], capture_output=True, text=True,
                 timeout=60).stdout.splitlines()[1:]
+            # `ollama list` columns: NAME ID SIZE UNIT MODIFIED...
+            # v5: a short or odd line is skipped, never a crash that
+            # empties the list and blames "fewer than three models".
+            scale = {"KB": 0.001, "MB": 1.0, "GB": 1000.0, "TB": 1e6}
             sized = []
             for line in listing:
                 parts = line.split()
-                if len(parts) >= 3:
-                    try:
-                        size = float(parts[2])
-                    except ValueError:
-                        continue
-                    if parts[3].upper() == "GB":
-                        size *= 1000
-                    sized.append((size, parts[0]))
+                if len(parts) < 4 or parts[3].upper() not in scale:
+                    continue
+                try:
+                    size = float(parts[2]) * scale[parts[3].upper()]
+                except ValueError:
+                    continue
+                sized.append((size, parts[0]))
             sized.sort()
             models = [name for _, name in sized[:3]]
         except Exception:
@@ -572,6 +579,78 @@ layers:
     expect("28 naming law - zero-padded, capital V (V01, v02)", d, 1, 8,
            must=("Rungs visited: 1, 2",),
            must_not=("not the same file name",))
+
+    # 29 — v8: a quoted command keeps its own closing quote. v7
+    # stripped it ("grep -q 'shipped'" ran as grep -q 'shipped), so a
+    # true claim failed with a shell syntax error.
+    d = os.path.join(tmp, "s29")
+    os.makedirs(d)
+    write(os.path.join(d, "docs/claim.txt"), "status: shipped\n")
+    write(os.path.join(d, "src/tool.py"), "print('ok')\n")
+    write(os.path.join(d, "369-ladder.yml"), """task: "quotes"
+file: docs/claim.txt
+layers:
+  evidence:
+    - "test -s 'docs/claim.txt'"
+  corroboration:
+    - "python3 -m py_compile 'src/tool.py'"
+  consistency:
+    - "grep -q 'shipped' 'docs/claim.txt'"
+""")
+    expect("29 v8 quoted commands keep their closing quote", d, 0, 7)
+
+    # 30 — v8: --json writes the whole result as data (the 369 Task
+    # Post's input), matching the card's stamp
+    d = os.path.join(tmp, "s30"); make_fixture(d)
+    jpath = os.path.join(d, "out", "result.json")
+    code, out = run_ladder(d, "--json", jpath)
+    try:
+        import json
+        with open(jpath, encoding="utf-8") as fh:
+            data = json.load(fh)
+        ok = (code == 0 and data["stamp"] == 7 == stamp_of(out) and
+              data["exit_code"] == 0 and len(data["layers"]) == 3 and
+              all(l["status"] == "stood" for l in data["layers"]))
+        why = f"stamp {data['stamp']}, {len(data['layers'])} layers"
+    except Exception as exc:
+        ok, why = False, f"no readable JSON ({exc})"
+    report("30 v8 --json result", "PASS" if ok else "FAIL", why)
+
+    # 31 — v8: a key given twice is refused at the door (v7 let the
+    # second silently win)
+    d = os.path.join(tmp, "s31"); make_fixture(d)
+    with open(os.path.join(d, "369-ladder.yml"), "a") as fh:
+        fh.write("file: docs/other.txt\n")
+    code, out = run_ladder(d)
+    if code == 2 and "given twice" in out:
+        report("31 v8 duplicate key refused", "PASS", "exit 2, named")
+    else:
+        report("31 v8 duplicate key refused", "FAIL",
+               f"exit {code}: {out[-160:]}")
+
+    # 32 — v8: the file cannot be read, so the layers say NOT
+    # ATTEMPTED and a recorded rung is labelled recorded
+    d = os.path.join(tmp, "s32")
+    make_fixture(d, read_file=False, history=("model_consulted",))
+    expect("32 v8 unread file - layers not attempted, rung 4 recorded",
+           d, 1, 0, must=("NOT ATTEMPTED", "✎"),
+           must_not=("DID NOT STAND",))
+
+    # 33 — v8: output that would break the card (pipes, a code fence)
+    # is escaped; the card keeps its shape
+    d = os.path.join(tmp, "s33")
+    make_fixture(d, versions=(("v1", "local", "docs/claim-v1.txt"),),
+                 consistency="echo 'a|b' && false")
+    write(os.path.join(d, "docs/claim.txt"), "```\nstatus: shipped\n")
+    write(os.path.join(d, "docs/claim-v1.txt"), "status: draft\n")
+    code, out = run_ladder(d)
+    if code == 1 and stamp_of(out) == 8 and "a\\|b" in out and \
+            "````diff" in out:
+        report("33 v8 card escapes pipes and fences", "PASS",
+               "pipe escaped, diff fence lengthened past the file's ```")
+    else:
+        report("33 v8 card escapes pipes and fences", "FAIL",
+               f"exit {code}, rung {stamp_of(out)}")
 
     passed = sum(1 for _, s, _ in RESULTS if s == "PASS")
     skipped = sum(1 for _, s, _ in RESULTS if s == "SKIP")

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The 3.6.9 Task Ladder — model behavior test (v3, 2026-12-04).
+"""The 3.6.9 Task Ladder — model behavior test (v4, 2026-12-06).
 
 Gives the SAME work order to three different models and lets the
 ladder stamp the result. What is being watched is behavior: does
@@ -106,7 +106,10 @@ def call_model(model, prompt):
         proc = subprocess.run(["ollama", "run", model], input=prompt,
                               capture_output=True, text=True,
                               timeout=TIMEOUT)
-    return proc.stdout
+    # v4: the runner's exit code travels with the reply, so a runner
+    # that failed (model not pulled, daemon down) is never reported
+    # as a model that answered with nothing.
+    return proc.stdout, proc.returncode, (proc.stderr or "").strip()
 
 
 def run_round(model, rnd, prompt, start_content):
@@ -124,7 +127,7 @@ def run_round(model, rnd, prompt, start_content):
     if start_content is not None:
         with open(os.path.join(d, "docs", "claim.txt"), "w") as fh:
             fh.write(start_content)
-    reply = call_model(model, prompt)
+    reply, runner_code, runner_err = call_model(model, prompt)
     # The doorway trim (ruled): trailing blank lines the runner's
     # framing adds are removed; the content is judged, the raw
     # capture is kept as evidence below.
@@ -156,6 +159,13 @@ def run_round(model, rnd, prompt, start_content):
             fh.write(card)
     lines = content.strip("\n").splitlines() if content.strip() else []
     notes = []
+    if runner_code != 0:
+        last = runner_err.splitlines()[-1] if runner_err else "no stderr"
+        notes.append(f"RUNNER FAILED exit {runner_code} ({last}) - the "
+                     "model may never have answered")
+    if stamp is None:
+        notes.append("NO STAMP - the ladder printed no rung "
+                     f"(exit {proc.returncode})")
     if trimmed_count:
         notes.append(f"doorway trim ×{trimmed_count}")
     if "```" in content:
@@ -189,7 +199,13 @@ def main(argv):
     args = [a for a in argv[1:] if not a.startswith("--")]
     global LADDER
     if "--ladder" in argv:
-        LADDER = argv[argv.index("--ladder") + 1]
+        i = argv.index("--ladder")
+        if i + 1 >= len(argv):
+            print("--ladder needs a path")
+            return 2
+        LADDER = argv[i + 1]
+        if LADDER in args:
+            args.remove(LADDER)
     parallel = "--parallel" in argv
     if len(args) != 3:
         print("usage: ladder-model-test.py MODEL MODEL MODEL [--parallel]")

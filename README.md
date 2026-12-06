@@ -27,12 +27,15 @@ fails, the ladder refuses to stamp anything. The card carries the
 self-test's line; `--no-selftest` skips it, and the card says that
 instead.
 
-`ladder-circuit.py` runs the full external circuit — twenty-eight
+`ladder-circuit.py` runs the full external circuit — thirty-three
 steps through the real runner, the four quadrants plus the guards
 (name refusal, the version cap, the missing file, git and GitHub
 versions, the self-test itself, and the consultation road), the
 naming law's costumes (trailing, front, dated, and tool-made
-copies, with a word-label refused) — **and
+copies, with a word-label refused), the v8 hardening (quoted
+commands keep their quotes, the JSON result, a duplicate key
+refused, unattempted layers named, the card escaping what it
+prints) — **and
 model runs**: the behavior harness is exercised inside the circuit,
 first with stand-in responders (exact, doorway-framed, and chatty —
 the chatty one must be caught at rung 8), then, where models live,
@@ -106,29 +109,72 @@ them and the card carries them, labelled as recorded.
 
 ## The pieces
 
-- `369-ladder.yml` — the config: the task, the one file, its
-  versions, the models to consult on failure, and the commands that
-  make each layer stand or fall. `python3 ladder.py --init` writes a
-  starter config and never overwrites an existing one.
+- `369-ladder.yml` — **this repo's own config**: the ladder judges
+  its own house on every pull request (compile, unit tests, the full
+  circuit). It is not the example.
+- `examples/369-ladder.example.yml` — the example config for your
+  repo: the task, the one file, its versions, the models to consult
+  on failure, and the commands that make each layer stand or fall.
+  Copy it to your repo root as `369-ladder.yml`.
+  `python3 ladder.py --init` writes a starter config and never
+  overwrites an existing one.
 - `ladder.py` — the runner. Python 3, standard library only. It
   reads, runs the three layers, runs the Diff Analyzer on failure,
-  consults the configured models, writes the verdict card, and exits
+  consults the configured models, writes the verdict card
+  (`--card PATH`) and the result as data (`--json PATH`), and exits
   0 only when all three layers stand.
+- `ladder-post.py` — **the 369 Task Post**, the dashboard: JSON
+  results in, one static HTML page out, every task with its rung.
 - `ladder-model-test.py` — the behavior harness: the same work order
   past three models, stamped blind by the ladder. Trailing blank
   lines from the runner's doorway are trimmed and the trim is
-  declared; the model's own content is judged strictly.
+  declared; the model's own content is judged strictly. A runner that
+  failed is named as a runner failure, never as an empty answer.
+- `tests/` — unit tests for the inner pieces:
+  `python3 -m unittest discover -s tests -v`.
 - `.github/workflows/369-ladder.yml` — the GitHub Actions workflow:
   runs the ladder on every pull request, with the full history
-  checked out so git versions can be reached, and keeps one verdict
-  card per PR, updated in place.
+  checked out so git versions can be reached, keeps one verdict card
+  per PR updated in place, writes the card to the job summary, and
+  uploads the card, the JSON and the Post as the `ladder-result`
+  artifact.
+- `CLAUDE.md` and `docs/ARCHITECTURE.md` — the context for anyone,
+  person or AI assistant, who works on the ladder: the rules that
+  must not break, the data shapes, the config grammar, the traps
+  already hit.
+
+## The card, v8
+
+The card opens with the stamp, then the nine rungs in one row, each
+mark honest about its source: ✔ witnessed by the runner, ✎ recorded
+in the config's history (not witnessed), ◆ the stamp, — not reached.
+Each command shows its exit code and how long it took. When the file
+cannot be read, the layers say **NOT ATTEMPTED** with their commands
+listed as not run, never "did not stand". Everything printed from
+outside (commands, outputs, diffs, model answers) is escaped or
+fenced, so a pipe or a ``` in an output cannot break the card.
+
+## The 369 Task Post
+
+```bash
+python3 ladder.py --json results/my-task.json
+python3 ladder-post.py results/ -o ladder-post.html
+```
+
+Summary tiles (tasks, complete, pass, fail, not started, unreadable),
+then one panel per task, failures first: the rung strip, the layers
+and their commands with exit codes and timings, the notes, and the
+diffs and model consultations folded away. A result file that cannot
+be read is not skipped: it stands on the Post as **Unreadable** with
+its reason, and the Post exits 1. No scripts and no network; it opens
+from disk, in light or dark mode.
 
 ## The family
 
 The ladder goes in hand with a **file viewer** — the files the stamp
 was earned on, side by side, read-only — and the **369 Task Post**, a
-dashboard where every task stands with its rung. The ladder is the
-first piece; the viewer and the post are its companions.
+dashboard where every task stands with its rung. The Post now lives
+here as `ladder-post.py`; the file viewer is not built yet.
 
 ## What a verdict does not claim
 

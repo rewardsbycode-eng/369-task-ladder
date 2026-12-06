@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The 3.6.9 Task Ladder — runner (v7, 2026-12-05).
+"""The 3.6.9 Task Ladder — runner (v8, 2026-12-06).
 
 Stamps one task with the rung its evidence earns. The rungs (AVS's
 Novenioux Scale, text of record):
@@ -60,14 +60,31 @@ The stamp is what the evidence earns, never more. Standard library
 only. Fails closed: a config outside the known shape, too many
 versions, a name mismatch, or a missing file stops the run with a
 plain message.
+
+v8 hardening (2026-12-06): quoted values are unquoted by one matching
+pair only (v7 stripped a command's own trailing quote: "grep -q 'x'"
+became grep -q 'x), duplicate keys / layers / models are refused,
+models_together must be true or false, a command that outlives its
+ceiling is a failed command with its reason (never a traceback),
+layers the runner never attempted say NOT ATTEMPTED (never "did not
+stand"), recorded rungs are labelled recorded, and the card escapes
+what it prints so a pipe, a backtick or a code fence in an output
+cannot break it. --json writes the result as data for the 369 Task
+Post (ladder-post.py).
 """
 
+import datetime
 import difflib
+import json
 import os
 import re
 import subprocess
 import sys
+import time
+import urllib.parse
 import urllib.request
+
+LADDER_VERSION = "v8"
 
 LAYER_ORDER = ["evidence", "corroboration", "consistency"]
 LAYER_TITLES = {
@@ -84,6 +101,10 @@ LAYER_LIMITS = {
                    "does not prove the whole is true",
 }
 HISTORY_RUNGS = {"model_consulted": 4, "retry": 5, "redo": 6}
+RUNG_NAMES = {
+    1: "Read", 2: "Diff", 3: "Triple check", 4: "Model", 5: "Retry",
+    6: "Redo", 7: "Pass", 8: "Fail", 9: "Complete",
+}
 STAMP_WORDS = {
     0: "Not started — the file could not be read",
     7: "Pass",
@@ -95,6 +116,8 @@ MAX_MODELS = 3         # the consultation cap: three different models
 MODEL_TIMEOUT = 300    # the ruled ceiling for a model's answer
 CONSULT_CAP = 4000     # chars of a model's analysis shown on the card
 DIFF_CAP = 200
+COMMAND_TIMEOUT = 600  # seconds a layer command may run before it fails
+OUTPUT_TAIL = 2000     # chars of a command's output kept in the result
 
 STARTER = """# The 3.6.9 Task Ladder - config
 # The ladder stamps ONE task carrying ONE file. Make each line yours.
@@ -150,62 +173,126 @@ class ConfigError(Exception):
     pass
 
 
-def _unquote(value):
-    return value.strip().strip('"').strip("'")
+def _unquote(value, lineno=None, comments=False):
+    """Take one scalar off a config line.
+
+    A value wrapped in ONE matching pair of quotes loses that pair and
+    nothing else — v7 stripped every quote at either end, so the
+    command "grep -q 'x'" lost its own closing quote. Inside double
+    quotes, \\" and \\\\ are the escapes; inside single quotes, '' is a
+    quote. With comments=True an unquoted value drops a trailing
+    " # comment" (YAML's rule); commands keep everything, because a
+    shell line may hold a # of its own.
+    """
+    value = value.strip()
+    where = f"line {lineno}: " if lineno else ""
+    if value[:1] in ('"', "'"):
+        q = value[0]
+        out = []
+        i = 1
+        while i < len(value):
+            ch = value[i]
+            if q == '"' and ch == "\\" and i + 1 < len(value):
+                out.append(value[i + 1])
+                i += 2
+                continue
+            if ch == q:
+                if q == "'" and value[i + 1:i + 2] == "'":
+                    out.append("'")
+                    i += 2
+                    continue
+                rest = value[i + 1:].strip()
+                if rest and not rest.startswith("#"):
+                    raise ConfigError(f"{where}text after the closing "
+                                      f"quote: {rest!r}")
+                return "".join(out)
+            out.append(ch)
+            i += 1
+        raise ConfigError(f"{where}a quote is opened and never closed: "
+                          f"{value!r}")
+    if comments:
+        value = re.split(r"\s+#", value, maxsplit=1)[0].strip()
+    return value
 
 
 def parse_config(text):
     """Parse the fixed 369-ladder.yml shape. Anything else is refused."""
     cfg = {"history": [], "layers": {}, "versions": [], "models": [],
            "models_together": False}
+    seen = set()       # top-level keys and sections already given
     section = None     # None | "history" | "layers" | layer | "versions"
                        # | "models"
     current = None     # current version entry
     for lineno, raw in enumerate(text.splitlines(), 1):
         if not raw.strip() or raw.strip().startswith("#"):
             continue
+        if "\t" in raw[:len(raw) - len(raw.lstrip())]:
+            raise ConfigError(f"line {lineno}: indented with a tab; the "
+                              "config is indented with spaces only")
         indent = len(raw) - len(raw.lstrip(" "))
         line = raw.strip()
         if indent == 0:
             if line.endswith(":"):
                 key = line[:-1].strip()
-                if key in ("history", "layers", "versions", "models"):
-                    section = key
-                else:
+                if key in ("task", "file", "complete_marker",
+                           "models_together"):
+                    raise ConfigError(f"line {lineno}: {key!r} is empty")
+                if key not in ("history", "layers", "versions", "models"):
                     raise ConfigError(f"line {lineno}: unknown section {key!r}")
+                if key in seen:
+                    raise ConfigError(f"line {lineno}: section {key!r} is "
+                                      "given twice")
+                seen.add(key)
+                section = key
             elif ":" in line:
                 key, _, value = line.partition(":")
                 key = key.strip()
                 if key not in ("task", "file", "complete_marker",
                                "models_together"):
                     raise ConfigError(f"line {lineno}: unknown key {key!r}")
+                if key in seen:
+                    raise ConfigError(f"line {lineno}: key {key!r} is given "
+                                      "twice")
+                seen.add(key)
+                value = _unquote(value, lineno, comments=True)
                 if key == "models_together":
-                    cfg[key] = value.strip().lower() == "true"
+                    if value.lower() not in ("true", "false"):
+                        raise ConfigError(
+                            f"line {lineno}: models_together is true or "
+                            f"false, not {value!r}")
+                    cfg[key] = value.lower() == "true"
                 else:
-                    cfg[key] = _unquote(value)
+                    if not value:
+                        raise ConfigError(f"line {lineno}: {key!r} is empty")
+                    cfg[key] = value
                 section = None
             else:
                 raise ConfigError(f"line {lineno}: cannot parse {raw!r}")
         elif indent == 2 and section == "history" and line.startswith("- "):
-            entry = line[2:].strip()
+            entry = _unquote(line[2:], lineno, comments=True)
             if entry not in HISTORY_RUNGS:
-                raise ConfigError(f"line {lineno}: unknown history entry {entry!r}")
+                raise ConfigError(f"line {lineno}: unknown history entry "
+                                  f"{entry!r} (model_consulted, retry, redo)")
             cfg["history"].append(entry)
         elif indent == 2 and section == "models" and line.startswith("- "):
             if len(cfg["models"]) >= MAX_MODELS:
                 raise ConfigError(
                     f"line {lineno}: too many models - at most "
                     f"{MAX_MODELS} different models may be consulted")
-            model = _unquote(line[2:])
+            model = _unquote(line[2:], lineno, comments=True)
             if not model:
                 raise ConfigError(f"line {lineno}: an empty model name")
+            if model in cfg["models"]:
+                raise ConfigError(f"line {lineno}: model {model!r} is named "
+                                  "twice; the cap is three DIFFERENT models")
             cfg["models"].append(model)
         elif indent == 2 and section == "versions" and line.startswith("- label:"):
             if len(cfg["versions"]) >= MAX_VERSIONS:
                 raise ConfigError(
                     f"line {lineno}: too many versions - the Diff Analyzer "
                     f"takes at most {MAX_VERSIONS} files")
-            current = {"label": _unquote(line[len("- label:"):])}
+            current = {"label": _unquote(line[len("- label:"):], lineno,
+                                         comments=True)}
             if not current["label"]:
                 raise ConfigError(f"line {lineno}: a version needs its label "
                                   "(v1, v2, v3)")
@@ -222,18 +309,31 @@ def parse_config(text):
                 raise ConfigError(f"line {lineno}: version "
                                   f"{current['label']} names two sources; "
                                   "one version, one source")
+            where = _unquote(value, lineno, comments=True)
+            if not where:
+                raise ConfigError(f"line {lineno}: version "
+                                  f"{current['label']} names an empty "
+                                  f"{key} source")
+            if key == "github" and not re.fullmatch(
+                    r"[^/\s]+/[^/@\s]+@\S+", where):
+                raise ConfigError(f"line {lineno}: a github source reads "
+                                  f"owner/repo@ref, not {where!r}")
             current["source"] = key
-            current["where"] = _unquote(value)
+            current["where"] = where
         elif indent == 2 and (section == "layers" or section in LAYER_ORDER) \
                 and line.endswith(":"):
             name = line[:-1].strip()
             if name not in LAYER_ORDER:
-                raise ConfigError(f"line {lineno}: unknown layer {name!r}")
+                raise ConfigError(f"line {lineno}: unknown layer {name!r} "
+                                  f"({', '.join(LAYER_ORDER)})")
+            if name in cfg["layers"]:
+                raise ConfigError(f"line {lineno}: layer {name!r} is given "
+                                  "twice")
             cfg["layers"][name] = []
             section = name
         elif indent == 4 and section in LAYER_ORDER and line.startswith("- "):
-            cmd = _unquote(line[2:])
-            if not cmd:
+            cmd = _unquote(line[2:], lineno)
+            if not cmd.strip():
                 raise ConfigError(f"line {lineno}: empty command")
             cfg["layers"][section].append(cmd)
         else:
@@ -319,8 +419,10 @@ def fetch_version(v, cfg, base):
         if not m:
             raise OSError("github source must read owner/repo@ref")
         owner, repo, ref = m.groups()
-        url = (f"https://raw.githubusercontent.com/{owner}/{repo}/"
-               f"{ref}/{path}")
+        q = urllib.parse.quote
+        url = (f"https://raw.githubusercontent.com/{q(owner, safe='')}/"
+               f"{q(repo, safe='')}/{q(ref, safe='/')}/"
+               f"{q(path.lstrip('/'), safe='/')}")
         req = urllib.request.Request(url, headers={"User-Agent": "369-ladder"})
         token = os.environ.get("GITHUB_TOKEN")
         if token:
@@ -331,10 +433,26 @@ def fetch_version(v, cfg, base):
     raise OSError(f"unknown source {v['source']}")
 
 
-def run_command(cmd, cwd):
-    proc = subprocess.run(cmd, shell=True, cwd=cwd,
-                          capture_output=True, text=True, timeout=600)
-    return proc.returncode, (proc.stdout + proc.stderr).strip()
+def run_command(cmd, cwd, timeout=COMMAND_TIMEOUT):
+    """Run one layer command. Returns (exit code, output, seconds).
+
+    A command that outlives its ceiling, or cannot be started, is a
+    failed command with its reason in the output — never a traceback
+    that leaves the run without a card. Exit 124 is the timeout code
+    (the coreutils convention); 127 is "could not be started".
+    """
+    start = time.monotonic()
+    try:
+        proc = subprocess.run(cmd, shell=True, cwd=cwd,
+                              capture_output=True, text=True,
+                              timeout=timeout, errors="replace")
+        code, out = proc.returncode, (proc.stdout + proc.stderr).strip()
+    except subprocess.TimeoutExpired:
+        code, out = 124, (f"timed out after {timeout} s — the ladder "
+                          "stopped the command")
+    except OSError as exc:
+        code, out = 127, f"could not be started ({exc})"
+    return code, out, round(time.monotonic() - start, 2)
 
 
 def consult_model(model, prompt):
@@ -356,8 +474,14 @@ def consult_model(model, prompt):
                               capture_output=True, text=True,
                               timeout=MODEL_TIMEOUT)
     if proc.returncode != 0:
-        raise OSError(f"the model runner answered exit {proc.returncode}")
-    return proc.stdout.strip()
+        err = (proc.stderr or "").strip().splitlines()
+        tail = f": {err[-1]}" if err else ""
+        raise OSError(f"the model runner answered exit "
+                      f"{proc.returncode}{tail}")
+    answer = proc.stdout.strip()
+    if not answer:
+        raise OSError("the model runner exited 0 but gave an empty answer")
+    return answer
 
 
 def run_task(cfg, base, allow_models=True):
@@ -396,8 +520,8 @@ def run_task(cfg, base, allow_models=True):
             results = []
             stood = True
             for cmd in cfg["layers"][name]:
-                code, out = run_command(cmd, base)
-                results.append((cmd, code, out))
+                code, out, secs = run_command(cmd, base)
+                results.append((cmd, code, out, secs))
                 if code != 0:
                     stood = False
                     if failed_layer is None:
@@ -516,7 +640,12 @@ def run_task(cfg, base, allow_models=True):
     else:
         stamp = max([r for r in visited if r <= 2], default=0)
 
+    recorded = sorted({HISTORY_RUNGS[e] for e in cfg["history"]})
+    witnessed = sorted(r for r in set(visited)
+                       if r not in recorded or (r == 4 and consultations))
     return {"visited": visited, "notes": notes,
+            "witnessed": witnessed, "recorded": recorded,
+            "attempted": work_lines is not None,
             "layer_results": layer_results, "failed_layer": failed_layer,
             "layers_stood": layers_stood, "diff_sections": diff_sections,
             "consultations": consultations,
@@ -583,9 +712,213 @@ def selftest():
                   "stamp was issued")
 
 
+def _cell(text):
+    """Text made safe for one markdown table cell: no newlines, no
+    bare pipes, no raw HTML."""
+    text = " ".join(str(text).split())
+    return (text.replace("&", "&amp;").replace("<", "&lt;")
+            .replace(">", "&gt;").replace("|", "\\|"))
+
+
+def _code(text):
+    """An inline code span that survives backticks and pipes inside."""
+    text = " ".join(str(text).split()).replace("|", "\\|")
+    ticks = max((len(m) for m in re.findall(r"`+", text)), default=0)
+    fence = "`" * (ticks + 1)
+    pad = " " if text.startswith("`") or text.endswith("`") else ""
+    return f"{fence}{pad}{text}{pad}{fence}"
+
+
+def _fence(body, lang=""):
+    """A fenced block whose fence is longer than any run of backticks
+    in the body, so a ``` inside a diff or an answer cannot close it."""
+    ticks = max((len(m) for m in re.findall(r"`{3,}", body)), default=0)
+    fence = "`" * max(3, ticks + 1)
+    return [f"{fence}{lang}", body, fence]
+
+
+def _secs(s):
+    return f"{s:.2f} s" if s < 60 else f"{s / 60:.1f} min"
+
+
+def rung_strip(result):
+    """The nine rungs as one table row each mark honest about its
+    source: ✔ witnessed by the runner, ✎ recorded in the config's
+    history (the runner did not see it), ◆ the stamp, — not reached."""
+    stamp = result["stamp"]
+    witnessed = set(result["witnessed"])
+    recorded = set(result["recorded"])
+    marks = []
+    for r in range(1, 10):
+        if r == stamp:
+            marks.append("◆")
+        elif r in witnessed:
+            marks.append("✔")
+        elif r in recorded:
+            marks.append("✎")
+        else:
+            marks.append("—")
+    head = "| " + " | ".join(f"{r} {RUNG_NAMES[r]}" for r in range(1, 10)) \
+        + " |"
+    return [head, "|" + ":-:|" * 9, "| " + " | ".join(marks) + " |",
+            "",
+            "✔ witnessed by the runner · ✎ recorded in the config's history, "
+            "not witnessed · ◆ the stamp · — not reached"]
+
+
+def render_card(cfg, result, selftest_line, duration=None):
+    """The verdict card, as markdown. Everything it prints from the
+    outside world (commands, outputs, diffs, model answers) is
+    escaped or fenced so it cannot break the card's own shape."""
+    stamp = result["stamp"]
+    words = STAMP_WORDS.get(stamp, "In progress")
+    visited = result["visited"]
+    layer_results = result["layer_results"]
+    attempted = result.get("attempted", True)
+    card = ["<!-- 369-ladder -->",
+            f"## 3.6.9 Task Ladder — {_cell(cfg['task'])}",
+            "",
+            f"### Rung {stamp} — {words}",
+            "",
+            f"**Triple check: {result['layers_stood']} of 3 layers standing**"
+            f" · Rungs visited: "
+            f"{', '.join(str(r) for r in sorted(set(visited))) or 'none'}"
+            f" · Gates: **3 · 6 · 9**",
+            f"File: {_code(cfg['file'])}",
+            f"{selftest_line}",
+            ""]
+    card += rung_strip(result)
+    card += ["",
+             "| Layer | Verdict | What it proves — and what it does not |",
+             "|---|---|---|"]
+    for name in LAYER_ORDER:
+        stood, results = layer_results.get(name, (False, []))
+        if not attempted:
+            verdict = "— NOT ATTEMPTED (rung 1 not earned)"
+        else:
+            verdict = "✔ STOOD" if stood else "✘ DID NOT STAND"
+        card.append(f"| {LAYER_TITLES[name]} | {verdict} | "
+                    f"This layer {LAYER_LIMITS[name]}. |")
+        if not attempted:
+            for cmd in cfg["layers"][name]:
+                card.append(f"| | {_code(cmd)} → not run | |")
+        for cmd, code, out, secs in results:
+            tail = (f" — last output: {_cell(out.splitlines()[-1])}"
+                    if out else "")
+            card.append(f"| | {_code(cmd)} → exit {code} "
+                        f"({_secs(secs)}){tail} | |")
+    for title, diff_text, changed in result["diff_sections"]:
+        card += ["",
+                 f"<details><summary>Diff Analyzer — {_cell(title)} "
+                 f"({changed} changed line(s))</summary>",
+                 ""]
+        card += _fence(diff_text, "diff")
+        card += ["", "</details>"]
+    for model, answer, error in result["consultations"]:
+        if error is not None:
+            card += ["",
+                     f"<details><summary>Model consultation — {_cell(model)} "
+                     "(no answer)</summary>",
+                     "",
+                     f"The consultation was attempted; no answer came "
+                     f"back ({_cell(error)}). The stamp above is unchanged.",
+                     "",
+                     "</details>"]
+        else:
+            shown = answer[:CONSULT_CAP]
+            if len(answer) > CONSULT_CAP:
+                shown += (f"\n... ({len(answer) - CONSULT_CAP} more "
+                          "characters)")
+            card += ["",
+                     f"<details><summary>Model consultation — {_cell(model)} "
+                     "(advice only)</summary>",
+                     ""]
+            card += _fence(shown, "text")
+            card += ["", "</details>"]
+    if result["notes"]:
+        card.append("")
+        for note in result["notes"]:
+            card.append(f"- {_cell(note)}")
+    card += [""]
+    if duration is not None:
+        card.append(f"Ladder {LADDER_VERSION} · run took {_secs(duration)}")
+        card.append("")
+    card.append("Verified is rung 3 with all three layers standing; complete "
+                "is rung 9. Anything less is labelled as what it is.")
+    return "\n".join(card) + "\n"
+
+
+def result_data(cfg, result, selftest_line, exit_code, duration=None):
+    """The run as plain data — the 369 Task Post's input, and a
+    machine-readable record for any tool or assistant that reads it.
+    Nothing is dropped: every layer, command, note, diff and answer
+    that reached the card is here, with the same honesty labels."""
+    layers = []
+    attempted = result.get("attempted", True)
+    for name in LAYER_ORDER:
+        stood, results = result["layer_results"].get(name, (False, []))
+        layers.append({
+            "name": name,
+            "title": LAYER_TITLES[name],
+            "status": ("not_attempted" if not attempted
+                       else "stood" if stood else "did_not_stand"),
+            "limit": LAYER_LIMITS[name],
+            "commands": ([{"command": c, "exit": code,
+                           "seconds": secs,
+                           "output_tail": out[-OUTPUT_TAIL:]}
+                          for c, code, out, secs in results]
+                         if attempted else
+                         [{"command": c, "exit": None, "seconds": None,
+                           "output_tail": None}
+                          for c in cfg["layers"][name]]),
+        })
+    return {
+        "ladder_version": LADDER_VERSION,
+        "generated_at": datetime.datetime.now(datetime.timezone.utc)
+        .isoformat(timespec="seconds"),
+        "task": cfg["task"],
+        "file": cfg["file"],
+        "stamp": result["stamp"],
+        "stamp_words": STAMP_WORDS.get(result["stamp"], "In progress"),
+        "exit_code": exit_code,
+        "layers_stood": result["layers_stood"],
+        "rungs_visited": sorted(set(result["visited"])),
+        "rungs_witnessed": result["witnessed"],
+        "rungs_recorded": result["recorded"],
+        "selftest": selftest_line,
+        "duration_seconds": (round(duration, 2)
+                             if duration is not None else None),
+        "layers": layers,
+        "diffs": [{"title": t, "changed_lines": n, "diff": body}
+                  for t, body, n in result["diff_sections"]],
+        "consultations": [{"model": m, "answer": a, "error": e}
+                          for m, a, e in result["consultations"]],
+        "notes": list(result["notes"]),
+    }
+
+
+def _write(path, text, what):
+    """Write an output file; a failure is reported, never a traceback."""
+    try:
+        parent = os.path.dirname(os.path.abspath(path))
+        os.makedirs(parent, exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        return True
+    except OSError as exc:
+        print(f"LADDER WARNING: the {what} could not be written to "
+              f"{path} ({exc})", file=sys.stderr)
+        return False
+
+
+USAGE = ("usage: ladder.py [--config PATH] [--card PATH] [--json PATH] "
+         "[--init] [--no-selftest] [--no-models]")
+
+
 def main(argv):
     config_path = "369-ladder.yml"
     card_path = None
+    json_path = None
     no_selftest = False
     no_models = False
     args = argv[1:]
@@ -594,10 +927,15 @@ def main(argv):
             config_path, args = args[1], args[2:]
         elif args[0] == "--card" and len(args) > 1:
             card_path, args = args[1], args[2:]
+        elif args[0] == "--json" and len(args) > 1:
+            json_path, args = args[1], args[2:]
         elif args[0] == "--no-selftest":
             no_selftest, args = True, args[1:]
         elif args[0] == "--no-models":
             no_models, args = True, args[1:]
+        elif args[0] in ("-h", "--help"):
+            print(USAGE)
+            return 0
         elif args[0] == "--init":
             target = os.path.join(os.getcwd(), "369-ladder.yml")
             if os.path.exists(target):
@@ -610,26 +948,30 @@ def main(argv):
                   "the ladder again.")
             return 0
         else:
-            print("usage: ladder.py [--config PATH] [--card PATH] [--init] "
-                  "[--no-selftest] [--no-models]")
+            print(f"unknown or incomplete argument: {args[0]!r}")
+            print(USAGE)
             return 2
     base = os.path.dirname(os.path.abspath(config_path))
     try:
         with open(config_path, encoding="utf-8") as fh:
             cfg = parse_config(fh.read())
-    except (OSError, ConfigError) as exc:
+    except (OSError, UnicodeDecodeError, ConfigError) as exc:
         print(f"LADDER REFUSED: {exc}")
         return 2
 
     # The beginning of the app: the self-test runs first, on
     # tempfiles, through the whole process. A ladder that cannot
     # prove itself there does not stamp real work.
+    started = time.monotonic()
     if no_selftest:
         selftest_line = ("Self-test: SKIPPED at the user's word "
                          "(--no-selftest)")
         print(selftest_line)
     else:
-        ok, selftest_line = selftest()
+        try:
+            ok, selftest_line = selftest()
+        except Exception as exc:   # the self-test itself broke
+            ok, selftest_line = False, f"Self-test: FAIL — it raised {exc!r}"
         print(selftest_line)
         if not ok:
             print("LADDER REFUSED: the self-test failed; no stamp is "
@@ -637,79 +979,20 @@ def main(argv):
             return 2
 
     result = run_task(cfg, base, allow_models=not no_models)
-    visited = result["visited"]
-    notes = result["notes"]
-    layer_results = result["layer_results"]
-    failed_layer = result["failed_layer"]
-    layers_stood = result["layers_stood"]
-    diff_sections = result["diff_sections"]
-    consultations = result["consultations"]
-    work_lines = True if result["read_ok"] else None
-    stamp = result["stamp"]
-    # The card
-    words = STAMP_WORDS.get(stamp, "In progress")
-    card = ["<!-- 369-ladder -->",
-            f"## 3.6.9 Task Ladder — {cfg['task']}",
-            "",
-            f"### Rung {stamp} — {words}",
-            "",
-            f"**Triple check: {layers_stood} of 3 layers standing** · "
-            f"Rungs visited: "
-            f"{', '.join(str(r) for r in sorted(set(visited))) or 'none'}"
-            f" · Gates: **3 · 6 · 9**",
-            f"File: {cfg['file']}",
-            f"{selftest_line}",
-            "",
-            "| Layer | Verdict | What it proves — and what it does not |",
-            "|---|---|---|"]
-    for name in LAYER_ORDER:
-        stood, results = layer_results.get(name, (False, []))
-        verdict = "✔ STOOD" if stood else "✘ DID NOT STAND"
-        card.append(f"| {LAYER_TITLES[name]} | {verdict} | "
-                    f"This layer {LAYER_LIMITS[name]}. |")
-        for cmd, code, out in results:
-            tail = f" — last output: {out.splitlines()[-1]}" if out else ""
-            card.append(f"| | `{cmd}` → exit {code}{tail} | |")
-    for title, diff_text, changed in diff_sections:
-        card += ["",
-                 f"<details><summary>Diff Analyzer — {title} "
-                 f"({changed} changed line(s))</summary>",
-                 "",
-                 "```diff",
-                 diff_text,
-                 "```",
-                 "</details>"]
-    for model, answer, error in consultations:
-        if error is not None:
-            card += ["",
-                     f"<details><summary>Model consultation — {model} "
-                     "(no answer)</summary>",
-                     "",
-                     f"The consultation was attempted; no answer came "
-                     f"back ({error}). The stamp above is unchanged.",
-                     "</details>"]
-        else:
-            shown = answer[:CONSULT_CAP]
-            if len(answer) > CONSULT_CAP:
-                shown += (f"\n... ({len(answer) - CONSULT_CAP} more "
-                          "characters)")
-            card += ["",
-                     f"<details><summary>Model consultation — {model} "
-                     "(advice only)</summary>",
-                     "",
-                     shown,
-                     "</details>"]
-    for note in notes:
-        card.append(f"- {note}")
-    card += ["",
-             "Verified is rung 3 with all three layers standing; complete "
-             "is rung 9. Anything less is labelled as what it is."]
-    text = "\n".join(card) + "\n"
+    exit_code = 0 if result["layers_stood"] == 3 and result["read_ok"] \
+        else 1
+    duration = time.monotonic() - started
+    text = render_card(cfg, result, selftest_line, duration)
     print(text)
     if card_path:
-        with open(card_path, "w", encoding="utf-8") as fh:
-            fh.write(text)
-    return 0 if layers_stood == 3 and work_lines is not None else 1
+        _write(card_path, text, "card")
+    if json_path:
+        _write(json_path,
+               json.dumps(result_data(cfg, result, selftest_line,
+                                      exit_code, duration),
+                          indent=2, ensure_ascii=False) + "\n",
+               "JSON result")
+    return exit_code
 
 
 if __name__ == "__main__":
