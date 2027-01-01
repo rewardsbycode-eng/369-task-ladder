@@ -154,7 +154,7 @@ def layer_rows(d):
         label, cls = {"stood": ("✔ stood", "stood"),
                       "did_not_stand": ("✘ did not stand", "fell"),
                       "not_attempted": ("— not attempted", "na")}.get(
-                          status, (f"? {status}", "na"))
+                          status, ("— invalid status", "na"))
         cmds = layer.get("commands") or []
         rows.append(
             f'<tr><td rowspan="{max(1, len(cmds)) + 1}">'

@@ -24,18 +24,20 @@ name: 3.6.9 Task Ladder
 on:
   pull_request:
 
-permissions:
-  contents: read
-  pull-requests: write
-  issues: write
+concurrency:
+  group: 369-ladder-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 jobs:
   ladder:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Run the ladder
         id: ladder
@@ -61,7 +63,7 @@ jobs:
 
       - name: Keep the result and the Post
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ladder-result
           path: |
@@ -70,8 +72,20 @@ jobs:
             ladder-post.html
           if-no-files-found: warn
 
+  publish:
+    needs: ladder
+    if: always() && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+      issues: write
+    steps:
+      - name: Download the ladder artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ladder-result
+
       - name: Post or update the verdict card
-        if: always() && github.event.pull_request.head.repo.full_name == github.repository
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
