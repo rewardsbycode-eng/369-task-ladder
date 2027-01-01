@@ -56,6 +56,15 @@ class PostTests(unittest.TestCase):
         entries = post.load([self.d])
         self.assertEqual(entries[0][2], "the directory holds no .json files")
 
+    def test_unknown_status_is_not_rendered_as_html(self):
+        payload = dict(RESULT)
+        payload["layers"] = [dict(RESULT["layers"][0],
+                                   status='<script>alert("x")</script>')]
+        page = post.render(post.load([self.put("bad-status.json",
+                                               json.dumps(payload))]))
+        self.assertIn("invalid status", page)
+        self.assertNotIn("<script>", page)
+
     def test_main_exit_codes(self):
         good = self.put("g.json", json.dumps(RESULT))
         out = os.path.join(self.d, "p.html")
